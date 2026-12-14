@@ -618,45 +618,75 @@ public class MainActivity extends Activity {
     final Map<String, Long> catalogAt = new HashMap<>();
     static final long CATALOG_EVERY_MS = 6 * 60 * 60 * 1000L;
 
-    /** Up to 20 titles from a Cinemeta catalog, landscape art, opening the title's trailer search. */
+    final Set<String> catalogLoading = new HashSet<>();
+
+    /** Up to 20 titles from a Cinemeta catalog. Never blocks Home: returns what's cached (or nothing) and fetches
+     *  in the background, then rebuilds Home once the titles arrive. */
     List<Item> catalogRow(String type, String catalog) {
         String key = type + "/" + catalog;
         synchronized (catalogs) {
             Long at = catalogAt.get(key);
-            if (at != null && System.currentTimeMillis() - at < CATALOG_EVERY_MS && catalogs.containsKey(key))
-                return catalogs.get(key);
-        }
-        List<Item> out = new ArrayList<>();
-        try {
-            JSONObject o = new JSONObject(get("https://cinemeta-catalogs.strem.io/" + catalog + "/catalog/"
-                    + type + "/" + catalog + ".json"));
-            JSONArray metas = o.optJSONArray("metas");
-            for (int i = 0; metas != null && i < metas.length() && out.size() < 20; i++) {
-                JSONObject m = metas.getJSONObject(i);
-                String name = m.optString("name");
-                String art = m.optString("background");
-                if (!art.startsWith("http")) art = m.optString("poster");
-                if (TextUtils.isEmpty(name) || !art.startsWith("http")) continue;
-                Item it = new Item();
-                it.title = name;
-                StringBuilder sub = new StringBuilder();
-                String year = m.optString("releaseInfo");
-                if (!TextUtils.isEmpty(year)) sub.append(year);
-                String rating = m.optString("imdbRating");
-                if (!TextUtils.isEmpty(rating)) sub.append(sub.length() > 0 ? " · " : "").append("IMDb ").append(rating);
-                JSONArray g = m.optJSONArray("genres");
-                if (g != null && g.length() > 0) sub.append(sub.length() > 0 ? " · " : "").append(g.optString(0));
-                it.sub = sub.toString();
-                it.image = art;
-                final String query = name + (TextUtils.isEmpty(year) ? "" : " " + year) + " trailer";
-                it.action = () -> openTrailer(query);
-                out.add(it);
+            boolean fresh = at != null && System.currentTimeMillis() - at < CATALOG_EVERY_MS;
+            if (!fresh && !catalogLoading.contains(key)) {
+                catalogLoading.add(key);
+                new Thread(() -> fetchCatalog(key, type, catalog)).start();
             }
-        } catch (Exception e) {
-            synchronized (catalogs) { List<Item> old = catalogs.get(key); if (old != null) return old; }
-            return out;
+            List<Item> have = catalogs.get(key);
+            return have != null ? have : new ArrayList<>();
         }
-        synchronized (catalogs) { catalogs.put(key, out); catalogAt.put(key, System.currentTimeMillis()); }
+    }
+
+    void fetchCatalog(String key, String type, String catalog) {
+        List<Item> out = new ArrayList<>();
+        String[] urls = {
+                "https://cinemeta-catalogs.strem.io/" + catalog + "/catalog/" + type + "/" + catalog + ".json",
+                "https://v3-cinemeta.strem.io/catalog/" + type + "/" + catalog + ".json"};
+        for (int attempt = 0; attempt < 3 && out.isEmpty(); attempt++) {
+            for (String url : urls) {
+                try {
+                    out = parseCatalog(new JSONObject(get(url)));
+                    if (!out.isEmpty()) break;
+                } catch (Exception e) {
+                    android.util.Log.w("GTV", "catalog " + url + ": " + e);
+                }
+            }
+            if (out.isEmpty()) try { Thread.sleep(3000L * (attempt + 1)); } catch (InterruptedException ignored) { }
+        }
+        boolean changed;
+        synchronized (catalogs) {
+            catalogLoading.remove(key);
+            changed = !out.isEmpty();
+            if (changed) { catalogs.put(key, out); catalogAt.put(key, System.currentTimeMillis()); }
+        }
+        if (changed) ui.post(() -> { if (resumed) refreshHome(); });
+    }
+
+    List<Item> parseCatalog(JSONObject o) throws Exception {
+        List<Item> out = new ArrayList<>();
+        JSONArray metas = o.optJSONArray("metas");
+        for (int i = 0; metas != null && i < metas.length() && out.size() < 20; i++) {
+            JSONObject m = metas.getJSONObject(i);
+            String name = m.optString("name");
+            String art = m.optString("background");
+            if (!art.startsWith("http")) art = m.optString("poster");
+            if (TextUtils.isEmpty(name) || !art.startsWith("http")) continue;
+            Item it = new Item();
+            it.title = name;
+            StringBuilder sub = new StringBuilder();
+            String year = m.optString("releaseInfo");
+            if (!TextUtils.isEmpty(year)) sub.append(year);
+            String rating = m.optString("imdbRating");
+            if (!TextUtils.isEmpty(rating)) sub.append(sub.length() > 0 ? " · " : "").append("IMDb ").append(rating);
+            JSONArray g = m.optJSONArray("genres");
+            if (g != null && g.length() > 0) sub.append(sub.length() > 0 ? " · " : "").append(g.optString(0));
+            it.sub = sub.toString();
+            // Small, resized copy through an image CDN: a 15 KB card instead of a 190 KB backdrop, and a
+            // certificate every Android TV trusts. decode() falls back to the original if the CDN fails.
+            it.image = "https://wsrv.nl/?w=480&output=jpg&q=80&url=" + Uri.encode(art.replaceFirst("^https?://", ""));
+            final String query = name + (TextUtils.isEmpty(year) ? "" : " " + year) + " trailer";
+            it.action = () -> openTrailer(query);
+            out.add(it);
+        }
         return out;
     }
 
@@ -1674,7 +1704,13 @@ public class MainActivity extends Activity {
     Bitmap decode(String uri, int widthPx) {
         try {
             byte[] data;
-            if (uri.startsWith("http")) {
+            if (uri.startsWith("https://wsrv.nl/")) {
+                try {
+                    data = readAll(open(uri));
+                } catch (Exception e) {
+                    data = readAll(open("https://" + Uri.decode(uri.substring(uri.indexOf("&url=") + 5))));
+                }
+            } else if (uri.startsWith("http")) {
                 data = readAll(open(uri));
             } else {
                 try (InputStream in = getContentResolver().openInputStream(Uri.parse(uri))) {
