@@ -483,7 +483,10 @@ public class MainActivity extends Activity {
             if (forYouFeed.isEmpty()) forYouFeed = youtubeRow("Recommended"); // YouTube often leaves the first one empty
             List<Item> forYou = forYouFeed;
             List<Item> plexRecent = plexRow();
-            String key = rowsKey(apps, cw, plexRecent, forYou, subs);
+            List<Item> movies = catalogRow("movie", "top");
+            List<Item> shows = catalogRow("series", "top");
+            List<Item> rated = catalogRow("movie", "imdbRating");
+            String key = rowsKey(apps, cw, plexRecent, forYou, subs, movies, shows, rated);
             ui.post(() -> {
                 // Same rows as on screen: keep them, with their focus and scroll, instead of rebuilding.
                 if (key.equals(homeKey) && !imageMissing && homeRows.getChildCount() > 0) return;
@@ -496,9 +499,12 @@ public class MainActivity extends Activity {
                 homeRows.addView(top, new LinearLayout.LayoutParams(-1, topSpacer));
                 LinearLayout appsSection = addSection("Your apps", apps, true);
                 if (!cw.isEmpty()) addSection("Continue watching", cw, false);
+                if (!movies.isEmpty()) addSection("Top movies", movies, false);
+                if (!shows.isEmpty()) addSection("Popular shows", shows, false);
                 if (!plexRecent.isEmpty()) addSection("Recently added on Plex", plexRecent, false);
                 if (!forYou.isEmpty()) addSection("For you on YouTube", forYou, false);
                 if (!subs.isEmpty()) addSection("Subscriptions", subs, false);
+                if (!rated.isEmpty()) addSection("Highest rated movies", rated, false);
                 View bottom = new View(this);
                 homeRows.addView(bottom, new LinearLayout.LayoutParams(-1, bottomSpacer));
                 // On arrival only Your apps shows, along the bottom over the photo; the rest waits below.
@@ -604,6 +610,67 @@ public class MainActivity extends Activity {
         for (View c : captions) c.setVisibility(View.INVISIBLE);
         homeRows.addView(section);
         return section;
+    }
+
+    // ---- Movies and shows: public Cinemeta catalogs (IMDb data, no account or key) ----
+
+    final Map<String, List<Item>> catalogs = new HashMap<>();
+    final Map<String, Long> catalogAt = new HashMap<>();
+    static final long CATALOG_EVERY_MS = 6 * 60 * 60 * 1000L;
+
+    /** Up to 20 titles from a Cinemeta catalog, landscape art, opening the title's trailer search. */
+    List<Item> catalogRow(String type, String catalog) {
+        String key = type + "/" + catalog;
+        synchronized (catalogs) {
+            Long at = catalogAt.get(key);
+            if (at != null && System.currentTimeMillis() - at < CATALOG_EVERY_MS && catalogs.containsKey(key))
+                return catalogs.get(key);
+        }
+        List<Item> out = new ArrayList<>();
+        try {
+            JSONObject o = new JSONObject(get("https://cinemeta-catalogs.strem.io/" + catalog + "/catalog/"
+                    + type + "/" + catalog + ".json"));
+            JSONArray metas = o.optJSONArray("metas");
+            for (int i = 0; metas != null && i < metas.length() && out.size() < 20; i++) {
+                JSONObject m = metas.getJSONObject(i);
+                String name = m.optString("name");
+                String art = m.optString("background");
+                if (!art.startsWith("http")) art = m.optString("poster");
+                if (TextUtils.isEmpty(name) || !art.startsWith("http")) continue;
+                Item it = new Item();
+                it.title = name;
+                StringBuilder sub = new StringBuilder();
+                String year = m.optString("releaseInfo");
+                if (!TextUtils.isEmpty(year)) sub.append(year);
+                String rating = m.optString("imdbRating");
+                if (!TextUtils.isEmpty(rating)) sub.append(sub.length() > 0 ? " · " : "").append("IMDb ").append(rating);
+                JSONArray g = m.optJSONArray("genres");
+                if (g != null && g.length() > 0) sub.append(sub.length() > 0 ? " · " : "").append(g.optString(0));
+                it.sub = sub.toString();
+                it.image = art;
+                final String query = name + (TextUtils.isEmpty(year) ? "" : " " + year) + " trailer";
+                it.action = () -> openTrailer(query);
+                out.add(it);
+            }
+        } catch (Exception e) {
+            synchronized (catalogs) { List<Item> old = catalogs.get(key); if (old != null) return old; }
+            return out;
+        }
+        synchronized (catalogs) { catalogs.put(key, out); catalogAt.put(key, System.currentTimeMillis()); }
+        return out;
+    }
+
+    /** The title's trailer in YouTube for TV when it's installed, else whatever handles a YouTube link. */
+    void openTrailer(String query) {
+        Uri u = Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(query));
+        Intent i = new Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(new Intent(i).setPackage("com.google.android.youtube.tv"));
+        } catch (Exception e) {
+            try { startActivity(i); } catch (Exception ignored) {
+                android.widget.Toast.makeText(this, "Install YouTube to watch trailers", android.widget.Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     List<Item> dockApps() {
