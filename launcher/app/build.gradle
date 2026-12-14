@@ -10,10 +10,23 @@ android {
         applicationId 'tv.cleanhome.gtv'
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        versionCode((System.getenv('VERSION_CODE') ?: '1') as int)
+        versionName(System.getenv('VERSION_NAME') ?: '1.0')
         // Shared Google Photos album for the background: ./gradlew assembleRelease -PalbumUrl=https://photos.app.goo.gl/...
         resValue 'string', 'photos_album_url', (project.findProperty('albumUrl') ?: '')
+    }
+
+    signingConfigs {
+        release {
+            def ks = System.getenv('KEYSTORE_FILE')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias(System.getenv('KEY_ALIAS') ?: 'tvkm')
+                keyPassword(System.getenv('KEY_PASSWORD') ?: System.getenv('KEYSTORE_PASSWORD'))
+                storeType(System.getenv('KEYSTORE_TYPE') ?: 'pkcs12')
+            }
+        }
     }
 
     buildTypes {
@@ -22,7 +35,7 @@ android {
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
             // Sideloaded over ADB, never published.
-            signingConfig signingConfigs.debug
+            signingConfig System.getenv('KEYSTORE_FILE') ? signingConfigs.release : signingConfigs.debug
         }
     }
 
